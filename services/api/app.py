@@ -1,8 +1,13 @@
 from flask import Flask, request, jsonify
+from prometheus_client import Counter, Histogram, generate_latest, CONTENT_TYPE_LATEST
+import time
+import os
 import redis
 import json
 import uuid
-import os
+
+
+
 
 app = Flask(__name__)
 
@@ -10,6 +15,27 @@ app = Flask(__name__)
 REDIS_HOST = os.getenv('REDIS_HOST', 'redis-db')
 REDIS_PORT = os.getenv('REDIS_PORT', 6379)
 REDIS_PASSWORD = os.getenv('REDIS_PASSWORD', '')
+
+# --- PROMETHEUS METRICS DEFINITION ---
+# Counter for total requests (Labels help us differentiate between endpoints/methods)
+REQUEST_COUNT = Counter(
+    'http_requests_total', 'Total HTTP Requests', 
+    ['method', 'endpoint', 'http_status']
+)
+
+# Histogram for request duration (latency)
+REQUEST_LATENCY = Histogram(
+    'http_request_duration_seconds', 'HTTP request latency',
+    ['method', 'endpoint']
+)
+
+# Custom Business Metric: Total tasks created
+TASKS_CREATED = Counter('tasks_created_total', 'Total number of tasks created')
+# -------------------------------------
+
+
+
+
 
 db = redis.Redis(host=REDIS_HOST, port=REDIS_PORT, password=REDIS_PASSWORD, decode_responses=True)
 
@@ -26,6 +52,7 @@ def create_task():
     is_valid, error = validate_task(data)
     
     if not is_valid:
+
         return jsonify({"status": "error", "message": error}), 400
     
     task_id = str(uuid.uuid4())
@@ -39,7 +66,35 @@ def create_task():
     
     # Persist to Redis
     db.set(f"task:{task_id}", json.dumps(new_task))
+        # Increment our business metric
+    TASKS_CREATED.inc()
     return jsonify(new_task), 201
+
+@app.before_request
+def start_timer():
+    request.start_time = time.time()
+
+@app.after_request
+def record_metrics(response):
+    # Calculate latency
+    latency = time.time() - request.start_time
+    # Record metrics
+    REQUEST_COUNT.labels(
+        method=request.method, 
+        endpoint=request.path, 
+        http_status=response.status_code
+    ).inc()
+    REQUEST_LATENCY.labels(
+        method=request.method, 
+        endpoint=request.path
+    ).observe(latency)
+    return response
+
+@app.route('/metrics')
+def metrics():
+    """Endpoint for Prometheus to scrape"""
+    return generate_latest(), 200, {'Content-Type': CONTENT_TYPE_LATEST}
+
 
 @app.route('/tasks', methods=['GET'])
 def get_tasks():
