@@ -77,3 +77,37 @@ def test_delete_nonexistent_task(client):
         response = client.delete('/tasks/invalid-id')
         assert response.status_code == 404
         assert response.get_json()['error'] == "Task not found"
+
+@patch('app.db.set')
+@patch('app.db.get')
+@patch('app.TASKS_COMPLETED.inc')
+def test_complete_task_increments_metric(mock_inc, mock_get, mock_set, client):
+    mock_get.return_value = '{"id": "task-1", "status": "Pending"}'
+
+    response = client.put('/tasks/task-1/complete')
+
+    assert response.status_code == 200
+    assert response.get_json()['status'] == "Completed"
+    mock_inc.assert_called_once_with()
+    mock_set.assert_called_once()
+
+@patch('app.TASKS_COMPLETED.inc')
+@patch('app.db.get')
+def test_complete_nonexistent_task_does_not_increment_metric(mock_get, mock_inc, client):
+    mock_get.return_value = None
+
+    response = client.put('/tasks/invalid-id/complete')
+
+    assert response.status_code == 404
+    mock_inc.assert_not_called()
+
+@patch('app.db.set')
+@patch('app.db.get')
+@patch('app.TASKS_COMPLETED.inc')
+def test_completing_already_completed_task_does_not_increment_metric(mock_inc, mock_get, mock_set, client):
+    mock_get.return_value = '{"id": "task-1", "status": "Completed"}'
+
+    response = client.put('/tasks/task-1/complete')
+
+    assert response.status_code == 200
+    mock_inc.assert_not_called()

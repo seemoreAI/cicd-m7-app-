@@ -1,5 +1,5 @@
 from flask import Flask, request, jsonify
-from prometheus_client import Counter, Histogram, generate_latest, CONTENT_TYPE_LATEST
+from prometheus_client import Counter, Gauge, Histogram, generate_latest, CONTENT_TYPE_LATEST
 import time
 import os
 import redis
@@ -31,6 +31,8 @@ REQUEST_LATENCY = Histogram(
 
 # Custom Business Metric: Total tasks created
 TASKS_CREATED = Counter('tasks_created_total', 'Total number of tasks created')
+TASKS_COMPLETED = Counter('tasks_completed_total', 'Total number of tasks completed')
+TASKS_ACTIVE = Gauge('tasks_active', 'Number of active tasks')
 # -------------------------------------
 
 
@@ -93,6 +95,7 @@ def record_metrics(response):
 @app.route('/metrics')
 def metrics():
     """Endpoint for Prometheus to scrape"""
+    TASKS_ACTIVE.set(len(db.keys("task:*")))
     return generate_latest(), 200, {'Content-Type': CONTENT_TYPE_LATEST}
 
 
@@ -112,8 +115,11 @@ def complete_task(task_id):
         return jsonify({"error": "Task not found"}), 404
     
     task = json.loads(task_data)
+    newly_completed = task.get('status') != "Completed"
     task['status'] = "Completed"
     db.set(key, json.dumps(task))
+    if newly_completed:
+        TASKS_COMPLETED.inc()
     return jsonify(task)
 
 @app.route('/tasks/<task_id>', methods=['DELETE'])
